@@ -5,10 +5,18 @@ to manage trading accounts, profiles, and tracked trades.
 """
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_backend_root_url(url: str) -> str:
+    normalized = (url or "").rstrip("/")
+    if normalized.endswith("/api"):
+        normalized = normalized[:-4]
+    return normalized
 
 
 class MongoDBClient:
@@ -25,12 +33,15 @@ class MongoDBClient:
         Args:
             server_url: Base URL of the MongoDB server (e.g., https://db.tradingpal.eu)
         """
-        self.server_url = server_url.rstrip("/")
+        self.server_url = _normalize_backend_root_url(server_url)
         self.session = requests.Session()
         self.session.headers.update({
             "Content-Type": "application/json",
             "Accept": "application/json",
         })
+        api_token = os.getenv("API_BEARER_TOKEN") or os.getenv("AGENT_API_TOKEN")
+        if api_token:
+            self.session.headers.update({"Authorization": f"Bearer {api_token}"})
         logger.info("Initialized MongoDB client for %s", self.server_url)
 
     def list_profiles(self) -> List[Dict[str, Any]]:
@@ -153,6 +164,32 @@ class MongoDBClient:
             return False
         except Exception as error:
             logger.exception("Unexpected error updating stats for account %s: %s", account_id, error)
+            return False
+
+    def post_history_snapshot(self, account_id: str, snapshot: Dict[str, Any]) -> bool:
+        """
+        Push an MT5 account history snapshot to the backend agent history endpoint.
+
+        Args:
+            account_id: Backend trading account ID
+            snapshot: Serialized MT5 account/history payload
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            url = f"{self.server_url}/api/agents/history/{account_id}/snapshots"
+            response = self.session.post(url, json=snapshot, timeout=60)
+            response.raise_for_status()
+
+            logger.debug("Posted MT5 history snapshot for account %s", account_id)
+            return True
+
+        except requests.exceptions.RequestException as error:
+            logger.exception("Failed to post history snapshot for account %s: %s", account_id, error)
+            return False
+        except Exception as error:
+            logger.exception("Unexpected error posting history snapshot for account %s: %s", account_id, error)
             return False
 
     def update_tracked_trade_ticket(
@@ -413,7 +450,7 @@ class MongoDBClient:
             True if successful, False otherwise
         """
         try:
-            url = f"{self.server_url}/api/error"
+            url = f"{self.server_url}/api/errors"
             payload = {
                 "tradingAccountId": trading_account_id,
                 "message": message,
