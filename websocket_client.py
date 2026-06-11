@@ -69,6 +69,7 @@ class WebSocketClient:
         on_state_change_callback: Optional[Callable[[str, str], Any]] = None,
         reconnect_delay: float = 5.0,
         ping_interval: float = 30.0,
+        api_token: Optional[str] = None,
     ):
         """
         Initialize WebSocket client.
@@ -84,6 +85,7 @@ class WebSocketClient:
             on_state_change_callback: Callback function to handle account state changes (account_id, new_state)
             reconnect_delay: Delay in seconds before reconnecting after disconnect
             ping_interval: Interval in seconds for sending ping messages
+            api_token: Optional bearer token for protected WebSocket registration
         """
         if not WEBSOCKETS_AVAILABLE:
             raise RuntimeError("websockets library not installed. Install with: pip install websockets")
@@ -98,6 +100,7 @@ class WebSocketClient:
         self.on_state_change_callback = on_state_change_callback
         self.reconnect_delay = reconnect_delay
         self.ping_interval = ping_interval
+        self.api_token = api_token
 
         self._ws: Optional[WebSocketClientProtocol] = None
         self._running = False
@@ -135,6 +138,8 @@ class WebSocketClient:
                 "type": "register_accounts",
                 "account_ids": self.account_ids
             }
+            if self.api_token:
+                registration_message["apiToken"] = self.api_token
 
             await self._ws.send(json.dumps(registration_message))
             logger.info(

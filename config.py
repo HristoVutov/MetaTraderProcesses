@@ -14,6 +14,14 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
+def normalize_backend_root_url(url: str) -> str:
+    """Return the backend root URL, accepting either root or /api input."""
+    normalized = (url or "").rstrip("/")
+    if normalized.endswith("/api"):
+        normalized = normalized[:-4]
+    return normalized
+
+
 @dataclass
 class ServiceConfig:
     """Configuration for the MetaTrader Processes service."""
@@ -26,6 +34,7 @@ class ServiceConfig:
 
     # API Configuration
     api_base_url: str
+    api_token: Optional[str] = None
 
     # MT5 Terminal Configuration
     mt5_base_path: Path
@@ -35,6 +44,10 @@ class ServiceConfig:
     stats_update_interval: float = 60.0  # seconds
     reconnect_delay: float = 5.0  # seconds
     ping_interval: float = 30.0  # seconds
+    history_snapshot_enabled: bool = True
+    history_snapshot_interval: float = 3600.0  # seconds
+    history_snapshot_days: int = 90
+    history_snapshot_max_items: int = 2000
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -51,12 +64,14 @@ class ServiceConfig:
         mongodb_server_url = os.getenv("MONGODB_SERVER_URL")
         if not mongodb_server_url:
             raise ValueError("MONGODB_SERVER_URL environment variable is required")
+        mongodb_server_url = normalize_backend_root_url(mongodb_server_url)
 
         # WebSocket Configuration
         websocket_server_url = os.getenv("WS_SERVER_URL", "ws://localhost:3000")
 
         # API Configuration
-        api_base_url = os.getenv("API_BASE_URL", mongodb_server_url)
+        api_base_url = normalize_backend_root_url(os.getenv("API_BASE_URL", mongodb_server_url))
+        api_token = os.getenv("API_BEARER_TOKEN") or os.getenv("AGENT_API_TOKEN")
 
         # MT5 Terminal Configuration
         mt5_base_path_str = os.getenv("MT5_BASE_PATH")
@@ -77,10 +92,20 @@ class ServiceConfig:
         stats_update_interval = float(os.getenv("STATS_UPDATE_INTERVAL", "60.0"))
         reconnect_delay = float(os.getenv("WS_RECONNECT_DELAY", "5.0"))
         ping_interval = float(os.getenv("WS_PING_INTERVAL", "30.0"))
+        history_snapshot_enabled = os.getenv("MT5_HISTORY_SNAPSHOT_ENABLED", "true").strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+        history_snapshot_interval = float(os.getenv("MT5_HISTORY_SNAPSHOT_INTERVAL", "3600.0"))
+        history_snapshot_days = int(os.getenv("MT5_HISTORY_DAYS", "90"))
+        history_snapshot_max_items = int(os.getenv("MT5_HISTORY_MAX_ITEMS", "2000"))
 
         logger.info(
             "Configuration loaded mongo=%s websocket=%s api=%s mt5_base=%s mt5_terminal=%s "
-            "stats_interval=%.1fs reconnect_delay=%.1fs ping_interval=%.1fs",
+            "stats_interval=%.1fs reconnect_delay=%.1fs ping_interval=%.1fs "
+            "history_enabled=%s history_interval=%.1fs history_days=%d history_max_items=%d",
             mongodb_server_url,
             websocket_server_url,
             api_base_url,
@@ -89,17 +114,26 @@ class ServiceConfig:
             stats_update_interval,
             reconnect_delay,
             ping_interval,
+            history_snapshot_enabled,
+            history_snapshot_interval,
+            history_snapshot_days,
+            history_snapshot_max_items,
         )
 
         return cls(
             mongodb_server_url=mongodb_server_url,
             websocket_server_url=websocket_server_url,
             api_base_url=api_base_url,
+            api_token=api_token,
             mt5_base_path=mt5_base_path,
             mt5_terminal_base_name=mt5_terminal_base_name,
             stats_update_interval=stats_update_interval,
             reconnect_delay=reconnect_delay,
             ping_interval=ping_interval,
+            history_snapshot_enabled=history_snapshot_enabled,
+            history_snapshot_interval=history_snapshot_interval,
+            history_snapshot_days=history_snapshot_days,
+            history_snapshot_max_items=history_snapshot_max_items,
         )
 
 
@@ -181,4 +215,5 @@ __all__ = [
     "ServiceConfig",
     "load_env_file",
     "configure_logging",
+    "normalize_backend_root_url",
 ]

@@ -22,6 +22,7 @@ try:
     from MetaTraderProcesses.websocket_client import WebSocketClient
     from MetaTraderProcesses.signal_executor import execute_trade_signal, _extract_trade_id
     from MetaTraderProcesses.account_stats import update_account_stats, reconcile_open_trades
+    from MetaTraderProcesses.account_history import publish_account_history_snapshot
     from MetaTraderProcesses.mt5_manager import get_or_create_mt5_path, close_all_mt5_terminals
     from MetaTraderProcesses.mt5.trader import MT5Trader
     from MetaTraderProcesses.models import TradeSignal
@@ -33,6 +34,7 @@ except ModuleNotFoundError:
     from websocket_client import WebSocketClient
     from signal_executor import execute_trade_signal, _extract_trade_id
     from account_stats import update_account_stats, reconcile_open_trades
+    from account_history import publish_account_history_snapshot
     from mt5_manager import get_or_create_mt5_path, close_all_mt5_terminals
     from mt5.trader import MT5Trader
     from models import TradeSignal
@@ -59,6 +61,7 @@ class MetaTraderService:
         self.account_ids: List[str] = []
         self._running = False
         self._stats_tasks: List[asyncio.Task] = []
+        self._history_tasks: Dict[str, asyncio.Task] = {}
         self._discovery_task: Optional[asyncio.Task] = None
 
     async def initialize(self) -> None:
@@ -194,6 +197,7 @@ class MetaTraderService:
             on_state_change_callback=self._handle_state_change,
             reconnect_delay=self.config.reconnect_delay,
             ping_interval=self.config.ping_interval,
+            api_token=self.config.api_token,
         )
 
         # Start stats update tasks for each account
@@ -203,6 +207,14 @@ class MetaTraderService:
             self._stats_tasks.append(task)
 
         logger.info("Started %d stats update task(s)", len(self._stats_tasks))
+
+        if self.config.history_snapshot_enabled:
+            logger.info("Starting MT5 history snapshot tasks...")
+            for account_id in self.account_ids:
+                self._start_history_snapshot_task(account_id)
+            logger.info("Started %d history snapshot task(s)", len(self._history_tasks))
+        else:
+            logger.info("MT5 history snapshot publishing is disabled")
 
         # Start account discovery loop to detect newly-Active accounts
         logger.info("Starting account discovery loop...")
@@ -242,6 +254,16 @@ class MetaTraderService:
                     pass
 
         self._stats_tasks.clear()
+
+        # Cancel history snapshot tasks
+        for account_id, task in list(self._history_tasks.items()):
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            self._history_tasks.pop(account_id, None)
 
         # Cancel discovery task
         if self._discovery_task and not self._discovery_task.done():
@@ -657,6 +679,8 @@ class MetaTraderService:
                     # Remove from traders dict (this stops new trades from being executed)
                     del self.traders[account_id]
 
+                    await self._stop_history_snapshot_task(account_id)
+
                     # Remove from account_ids list (this stops WebSocket subscriptions)
                     if account_id in self.account_ids:
                         self.account_ids.remove(account_id)
@@ -755,6 +779,8 @@ class MetaTraderService:
                 task = asyncio.create_task(self._stats_update_loop(account_id))
                 self._stats_tasks.append(task)
 
+                self._start_history_snapshot_task(account_id)
+
                 logger.info("Successfully started trading for account %s", account_id)
 
             except Exception as error:
@@ -808,6 +834,46 @@ class MetaTraderService:
 
         logger.info("Stopped account discovery loop")
 
+    def _start_history_snapshot_task(self, account_id: str) -> None:
+        if not self.config.history_snapshot_enabled:
+            return
+        if account_id in self._history_tasks and not self._history_tasks[account_id].done():
+            return
+        task = asyncio.create_task(self._history_snapshot_loop(account_id))
+        self._history_tasks[account_id] = task
+
+    async def _stop_history_snapshot_task(self, account_id: str) -> None:
+        task = self._history_tasks.pop(account_id, None)
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def _history_snapshot_loop(self, account_id: str) -> None:
+        """Periodically publish MT5 account history snapshots for AI agents."""
+        logger.info("Started history snapshot loop for account %s", account_id)
+
+        while self._running and account_id in self.traders:
+            try:
+                trader = self.traders.get(account_id)
+                if not trader:
+                    break
+
+                await publish_account_history_snapshot(
+                    account_id=account_id,
+                    trader=trader,
+                    mongodb_client=self.mongodb_client,
+                    days=self.config.history_snapshot_days,
+                    max_items=self.config.history_snapshot_max_items,
+                )
+            except Exception as error:
+                logger.exception("Error publishing history snapshot for account %s: %s", account_id, error)
+
+            await asyncio.sleep(self.config.history_snapshot_interval)
+
+        logger.info("Stopped history snapshot loop for account %s", account_id)
 
     async def _stats_update_loop(self, account_id: str) -> None:
         """

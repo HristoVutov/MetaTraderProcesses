@@ -6,11 +6,30 @@ This module handles:
 """
 
 import logging
+import os
 from typing import Any, Dict, Optional
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_backend_root_url(url: str) -> str:
+    normalized = (url or "").rstrip("/")
+    if normalized.endswith("/api"):
+        normalized = normalized[:-4]
+    return normalized
+
+
+def _api_headers() -> Dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    api_token = os.getenv("API_BEARER_TOKEN") or os.getenv("AGENT_API_TOKEN")
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
+    return headers
 
 
 def report_error(
@@ -33,7 +52,7 @@ def report_error(
     Returns:
         True if error was reported successfully, False otherwise
     """
-    url = f"{api_base_url}/api/errors"  # Using plural form - the endpoint that actually works
+    url = f"{_normalize_backend_root_url(api_base_url)}/api/errors"  # Using plural form - the endpoint that actually works
     payload = {
         "tradingAccountId": trading_account_id,
         "message": message,
@@ -48,13 +67,10 @@ def report_error(
                 url, trading_account_id, message, code or 'n/a')
 
     try:
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
+        headers = _api_headers()
         logger.info("Making POST request to: %s", url)
         logger.info("Payload: %s", payload)
-        logger.info("Headers: %s", headers)
+        logger.info("Headers configured: %s", sorted(headers.keys()))
         
         response = requests.post(url, json=payload, headers=headers, timeout=30)
         logger.info("Response status: %s", response.status_code)
@@ -93,7 +109,7 @@ def update_account_status(
     Returns:
         True if status was updated successfully, False otherwise
     """
-    url = f"{api_base_url}/api/accounts/{account_id}/status"
+    url = f"{_normalize_backend_root_url(api_base_url)}/api/accounts/{account_id}/status"
     payload = {
         "status": status,
     }
@@ -102,10 +118,7 @@ def update_account_status(
                 url, account_id, status)
 
     try:
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
+        headers = _api_headers()
         
         response = requests.put(url, json=payload, headers=headers, timeout=30)
         logger.info("Response status: %s", response.status_code)

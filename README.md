@@ -95,9 +95,11 @@ pip install MetaTrader5 websockets requests psutil
 ```env
 # MongoDB Configuration
 MONGODB_SERVER_URL=https://db.tradingpal.eu
+API_BASE_URL=https://db.tradingpal.eu
+API_BEARER_TOKEN=<same_token_if_backend_auth_is_enabled>
 
 # WebSocket Configuration
-WS_SERVER_URL=ws://localhost:3000
+WS_SERVER_URL=wss://db.tradingpal.eu
 
 # MT5 Terminal Configuration
 MT5_BASE_PATH=C:\Users\vutov\Documents\TraderPal\MT5 TerminalBase
@@ -108,6 +110,8 @@ STATS_UPDATE_INTERVAL=60.0
 WS_RECONNECT_DELAY=5.0
 WS_PING_INTERVAL=30.0
 ```
+
+`MONGODB_SERVER_URL` and service `API_BASE_URL` can be provided with or without a trailing `/api`; the service normalizes either form to the backend root.
 
 3. Ensure trading accounts are configured in MongoDB with:
    - `id`: Account ID
@@ -127,6 +131,43 @@ Or from the project root:
 python -m MetaTraderProcesses.main
 ```
 
+### Export Trading History for Agents
+
+Use `mt5_history_exporter.py` on a Windows machine with MetaTrader 5 installed to push account history snapshots into the backend:
+
+```powershell
+$env:MT5_LOGIN="<mt5_login>"
+$env:MT5_PASSWORD="<password>"
+$env:MT5_SERVER="ICMarketsEU-Demo"
+$env:API_BASE_URL="https://db.tradingpal.eu/api"
+$env:TRADING_ACCOUNT_ID="<backend_account_id>"
+# Optional, when the backend is protected:
+# $env:API_BEARER_TOKEN="<bearer_token>"
+python mt5_history_exporter.py --days 180
+```
+
+The exporter reads account info, open positions/orders, historical deals, and historical orders. It posts to `/api/agents/history/:accountId/snapshots` when `API_BASE_URL` and `TRADING_ACCOUNT_ID` are set, or prints JSON when they are not.
+The exporter also accepts `API_BASE_URL` with or without `/api`.
+
+The running MT5 service also publishes history snapshots dynamically for every active account. Control it with:
+
+```env
+MT5_HISTORY_SNAPSHOT_ENABLED=true
+MT5_HISTORY_SNAPSHOT_INTERVAL=3600
+MT5_HISTORY_DAYS=90
+MT5_HISTORY_MAX_ITEMS=2000
+```
+
+Snapshots include account info, open positions, open orders, recent deals, and recent historical orders. `MT5_HISTORY_MAX_ITEMS` limits deals and historical orders per snapshot so MongoDB documents do not grow without bounds.
+
+You can smoke-test the history payload and backend POST wiring without a live MT5 terminal:
+
+```powershell
+python verify_history_snapshot_payloads.py
+```
+
+That check fakes MT5 and HTTP, then verifies snapshot shape, UTC ISO timestamp fields, history item limits, `/api/agents/history/:accountId/snapshots` paths, and bearer-token headers.
+
 ## 🔧 Configuration
 
 ### Environment Variables
@@ -134,12 +175,18 @@ python -m MetaTraderProcesses.main
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `MONGODB_SERVER_URL` | MongoDB server URL | **Required** |
+| `API_BASE_URL` | Backend base URL for status/error REST updates; root or `/api` form accepted | `MONGODB_SERVER_URL` |
 | `WS_SERVER_URL` | WebSocket server URL | `ws://localhost:3000` |
 | `MT5_BASE_PATH` | Base MT5 terminal folder | `C:\Users\{user}\Documents\TraderPal\MT5 TerminalBase` |
 | `MT5_TERMINAL_BASE_NAME` | Base name for MT5 terminals | `C:\Users\{user}\Documents\TraderPal\MT5 Terminal` |
 | `STATS_UPDATE_INTERVAL` | Stats update interval (seconds) | `60.0` |
 | `WS_RECONNECT_DELAY` | WebSocket reconnect delay (seconds) | `5.0` |
 | `WS_PING_INTERVAL` | WebSocket ping interval (seconds) | `30.0` |
+| `MT5_HISTORY_SNAPSHOT_ENABLED` | Publish dynamic MT5 history snapshots for agent analysis | `true` |
+| `MT5_HISTORY_SNAPSHOT_INTERVAL` | History snapshot interval (seconds) | `3600.0` |
+| `MT5_HISTORY_DAYS` | Lookback window for deals/history orders | `90` |
+| `MT5_HISTORY_MAX_ITEMS` | Max deals/history orders per snapshot | `2000` |
+| `API_BEARER_TOKEN` | Bearer token for protected backend REST calls and WebSocket registration | Empty |
 | `SCALPING_LOG_LEVEL` | Logging level | `INFO` |
 
 ### MongoDB Account Configuration
